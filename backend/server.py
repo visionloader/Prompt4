@@ -1,72 +1,522 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+from passlib.context import CryptContext
+import jwt
+import httpx
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer()
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
+JWT_SECRET = os.environ.get('JWT_SECRET', 'your-secret-key-change-in-production')
+JWT_ALGORITHM = 'HS256'
+
+class User(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    username: str
+    email: EmailStr
+    password_hash: str
+    is_admin: bool = False
+    telegram_id: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    notification_preferences: dict = Field(default_factory=lambda: {
+        "telegram_enabled": True,
+        "whatsapp_enabled": True,
+        "email_enabled": True
+    })
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class UserRegister(BaseModel):
+    username: str
+    email: EmailStr
+    password: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+class EmailUpdate(BaseModel):
+    new_email: EmailStr
+    password: str
+
+class TelegramConnect(BaseModel):
+    telegram_id: str
+
+class WhatsAppConnect(BaseModel):
+    whatsapp_number: str
+
+class NotificationPreferences(BaseModel):
+    telegram_enabled: bool
+    whatsapp_enabled: bool
+    email_enabled: bool
+
+class AccountDelete(BaseModel):
+    password: str
+    confirmation: str
+
+class UserResponse(BaseModel):
+    id: str
+    username: str
+    email: str
+    is_admin: bool
+    telegram_id: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    notification_preferences: dict = Field(default_factory=lambda: {
+        "telegram_enabled": True,
+        "whatsapp_enabled": True,
+        "email_enabled": True
+    })
+
+class Key(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    key_code: str
+    plan_type: str  # DAY or WEEK
+    status: str = "UNUSED"  # UNUSED, SOLD, REVOKED, EXPIRED
+    upload_date: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    sold_date: Optional[datetime] = None
+    user_id: Optional[str] = None
+
+class KeyUpload(BaseModel):
+    keys: List[str]
+    plan_type: str
+
+class Order(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    gateway_order_id: Optional[str] = None
+    user_id: str
+    plan_type: str
+    amount: int
+    status: str = "PENDING"  # PENDING, COMPLETED, FAILED, REFUNDED
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    key_id: Optional[str] = None
+    payment_url: Optional[str] = None
+
+class OrderCreate(BaseModel):
+    plan_type: str
+
+class Purchase(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    key_id: str
+    order_id: str
+    key_code: str
+    plan_type: str
+    purchase_date: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expiry_date: datetime
+
+class PurchaseResponse(BaseModel):
+    id: str
+    key_code: str
+    plan_type: str
+    purchase_date: datetime
+    expiry_date: datetime
+    status: str
+
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def create_access_token(data: dict) -> str:
+    return jwt.encode(data, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def decode_access_token(token: str) -> dict:
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except:
+        return None
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    payload = decode_access_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid token")
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    user = await db.users.find_one({"id": payload.get("user_id")}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+async def get_admin_user(user: dict = Depends(get_current_user)):
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
 
-# Include the router in the main app
+@api_router.post("/auth/register")
+async def register(user_data: UserRegister):
+    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    existing_username = await db.users.find_one({"username": user_data.username}, {"_id": 0})
+    if existing_username:
+        raise HTTPException(status_code=400, detail="Username already taken")
+    
+    user = User(
+        username=user_data.username,
+        email=user_data.email,
+        password_hash=hash_password(user_data.password)
+    )
+    
+    doc = user.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    await db.users.insert_one(doc)
+    
+    token = create_access_token({"user_id": user.id})
+    return {"token": token, "user": UserResponse(**user.model_dump())}
+
+@api_router.post("/auth/login")
+async def login(credentials: UserLogin):
+    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    if not user or not verify_password(credentials.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    token = create_access_token({"user_id": user["id"]})
+    return {"token": token, "user": UserResponse(**user)}
+
+@api_router.get("/auth/me")
+async def get_me(user: dict = Depends(get_current_user)):
+    return UserResponse(**user)
+
+@api_router.get("/user/dashboard")
+async def get_dashboard(user: dict = Depends(get_current_user)):
+    purchases = await db.purchases.find({"user_id": user["id"]}, {"_id": 0}).sort("purchase_date", -1).to_list(100)
+    
+    for purchase in purchases:
+        if isinstance(purchase['purchase_date'], str):
+            purchase['purchase_date'] = datetime.fromisoformat(purchase['purchase_date'])
+        if isinstance(purchase['expiry_date'], str):
+            purchase['expiry_date'] = datetime.fromisoformat(purchase['expiry_date'])
+        
+        now = datetime.now(timezone.utc)
+        if purchase['expiry_date'].replace(tzinfo=timezone.utc) < now:
+            purchase['status'] = 'EXPIRED'
+        else:
+            purchase['status'] = 'ACTIVE'
+    
+    return {"purchases": purchases}
+
+@api_router.patch("/user/password")
+async def change_password(data: PasswordChange, user: dict = Depends(get_current_user)):
+    if not verify_password(data.current_password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    
+    new_hash = hash_password(data.new_password)
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"password_hash": new_hash}}
+    )
+    
+    return {"message": "Password changed successfully"}
+
+@api_router.patch("/user/email")
+async def update_email(data: EmailUpdate, user: dict = Depends(get_current_user)):
+    if not verify_password(data.password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+    
+    existing = await db.users.find_one({"email": data.new_email}, {"_id": 0})
+    if existing and existing["id"] != user["id"]:
+        raise HTTPException(status_code=400, detail="Email already in use")
+    
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"email": data.new_email}}
+    )
+    
+    return {"message": "Email updated successfully", "new_email": data.new_email}
+
+@api_router.post("/user/telegram/connect")
+async def connect_telegram(data: TelegramConnect, user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"telegram_id": data.telegram_id}}
+    )
+    
+    return {"message": "Telegram connected successfully", "telegram_id": data.telegram_id}
+
+@api_router.delete("/user/telegram/disconnect")
+async def disconnect_telegram(user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"telegram_id": None}}
+    )
+    
+    return {"message": "Telegram disconnected successfully"}
+
+@api_router.post("/user/whatsapp/connect")
+async def connect_whatsapp(data: WhatsAppConnect, user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"whatsapp_number": data.whatsapp_number}}
+    )
+    
+    return {"message": "WhatsApp connected successfully", "whatsapp_number": data.whatsapp_number}
+
+@api_router.delete("/user/whatsapp/disconnect")
+async def disconnect_whatsapp(user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"whatsapp_number": None}}
+    )
+    
+    return {"message": "WhatsApp disconnected successfully"}
+
+@api_router.patch("/user/notifications")
+async def update_notifications(data: NotificationPreferences, user: dict = Depends(get_current_user)):
+    prefs = {
+        "telegram_enabled": data.telegram_enabled,
+        "whatsapp_enabled": data.whatsapp_enabled,
+        "email_enabled": data.email_enabled
+    }
+    
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"notification_preferences": prefs}}
+    )
+    
+    return {"message": "Notification preferences updated", "preferences": prefs}
+
+@api_router.delete("/user/account")
+async def delete_account(data: AccountDelete, user: dict = Depends(get_current_user)):
+    if not verify_password(data.password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+    
+    if data.confirmation.lower() != "delete my account":
+        raise HTTPException(status_code=400, detail="Confirmation text does not match")
+    
+    # Delete user's purchases
+    await db.purchases.delete_many({"user_id": user["id"]})
+    
+    # Delete user's orders
+    await db.orders.delete_many({"user_id": user["id"]})
+    
+    # Delete user account
+    await db.users.delete_one({"id": user["id"]})
+    
+    return {"message": "Account deleted successfully"}
+
+@api_router.get("/keys/available-count")
+async def get_available_keys():
+    day_count = await db.keys.count_documents({"plan_type": "DAY", "status": "UNUSED"})
+    week_count = await db.keys.count_documents({"plan_type": "WEEK", "status": "UNUSED"})
+    return {"DAY": day_count, "WEEK": week_count}
+
+@api_router.post("/orders/create")
+async def create_order(order_data: OrderCreate, user: dict = Depends(get_current_user)):
+    plan_type = order_data.plan_type.upper()
+    if plan_type not in ["DAY", "WEEK"]:
+        raise HTTPException(status_code=400, detail="Invalid plan type")
+    
+    available = await db.keys.find_one({"plan_type": plan_type, "status": "UNUSED"}, {"_id": 0})
+    if not available:
+        raise HTTPException(status_code=400, detail=f"No {plan_type} keys available")
+    
+    amount = 200 if plan_type == "DAY" else 700
+    
+    order = Order(
+        user_id=user["id"],
+        plan_type=plan_type,
+        amount=amount
+    )
+    
+    gateway_match_id = os.environ.get('GATEWAY_MATCH_ID', 'IXQgjj66352412386638')
+    gateway_api_token = os.environ.get('GATEWAY_API_TOKEN', '82874f1f4716479b525ead9e19f1e90e')
+    gateway_url = os.environ.get('GATEWAY_URL', 'https://gateway.pnlpro.xyz')
+    
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{gateway_url}/api/create-order",
+                data={
+                    "customer_mobile": user.get("username", "8145344963"),
+                    "user_token": gateway_api_token,
+                    "amount": str(amount),
+                    "order_id": order.id,
+                    "redirect_url": os.environ.get('REDIRECT_URL', 'http://localhost:3000/dashboard'),
+                    "remark1": f"{plan_type} Key Purchase",
+                    "remark2": user["email"]
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"}
+            )
+            
+            if response.status_code == 200:
+                result = response.json()
+                if result.get("status"):
+                    order.gateway_order_id = result["result"]["orderId"]
+                    order.payment_url = result["result"]["payment_url"]
+    except Exception as e:
+        logging.error(f"Gateway error: {e}")
+    
+    doc = order.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    await db.orders.insert_one(doc)
+    
+    return order
+
+@api_router.get("/orders/verify/{order_id}")
+async def verify_order(order_id: str, user: dict = Depends(get_current_user)):
+    order = await db.orders.find_one({"id": order_id, "user_id": user["id"]}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    
+    if order["status"] == "COMPLETED":
+        return {"status": "COMPLETED", "message": "Payment verified"}
+    
+    gateway_api_token = os.environ.get('GATEWAY_API_TOKEN', '82874f1f4716479b525ead9e19f1e90e')
+    gateway_url = os.environ.get('GATEWAY_URL', 'https://gateway.pnlpro.xyz')
+    
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{gateway_url}/api/check-order-status",
+                data={
+                    "user_token": gateway_api_token,
+                    "order_id": order_id
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"}
+            )
+            
+            if response.status_code == 200:
+                result = response.json()
+                if result.get("status") == "COMPLETED":
+                    key = await db.keys.find_one({"plan_type": order["plan_type"], "status": "UNUSED"}, {"_id": 0})
+                    if key:
+                        await db.keys.update_one(
+                            {"id": key["id"]},
+                            {"$set": {"status": "SOLD", "user_id": user["id"], "sold_date": datetime.now(timezone.utc).isoformat()}}
+                        )
+                        
+                        expiry_days = 1 if order["plan_type"] == "DAY" else 7
+                        expiry_date = datetime.now(timezone.utc) + timedelta(days=expiry_days)
+                        
+                        purchase = Purchase(
+                            user_id=user["id"],
+                            key_id=key["id"],
+                            order_id=order_id,
+                            key_code=key["key_code"],
+                            plan_type=order["plan_type"],
+                            expiry_date=expiry_date
+                        )
+                        
+                        purchase_doc = purchase.model_dump()
+                        purchase_doc['purchase_date'] = purchase_doc['purchase_date'].isoformat()
+                        purchase_doc['expiry_date'] = purchase_doc['expiry_date'].isoformat()
+                        await db.purchases.insert_one(purchase_doc)
+                        
+                        await db.orders.update_one(
+                            {"id": order_id},
+                            {"$set": {"status": "COMPLETED", "key_id": key["id"]}}
+                        )
+                        
+                        return {"status": "COMPLETED", "message": "Payment verified and key assigned"}
+    except Exception as e:
+        logging.error(f"Verification error: {e}")
+    
+    return {"status": order["status"], "message": "Payment pending"}
+
+@api_router.post("/admin/keys/upload")
+async def upload_keys(key_data: KeyUpload, admin: dict = Depends(get_admin_user)):
+    plan_type = key_data.plan_type.upper()
+    if plan_type not in ["DAY", "WEEK"]:
+        raise HTTPException(status_code=400, detail="Invalid plan type")
+    
+    keys_to_insert = []
+    for key_code in key_data.keys:
+        key = Key(key_code=key_code, plan_type=plan_type)
+        doc = key.model_dump()
+        doc['upload_date'] = doc['upload_date'].isoformat()
+        keys_to_insert.append(doc)
+    
+    await db.keys.insert_many(keys_to_insert)
+    return {"message": f"{len(keys_to_insert)} keys uploaded successfully"}
+
+@api_router.get("/admin/keys")
+async def get_keys(status: Optional[str] = None, plan_type: Optional[str] = None, admin: dict = Depends(get_admin_user)):
+    query = {}
+    if status:
+        query["status"] = status.upper()
+    if plan_type:
+        query["plan_type"] = plan_type.upper()
+    
+    keys = await db.keys.find(query, {"_id": 0}).sort("upload_date", -1).to_list(1000)
+    return {"keys": keys}
+
+@api_router.patch("/admin/keys/{key_id}/revoke")
+async def revoke_key(key_id: str, admin: dict = Depends(get_admin_user)):
+    result = await db.keys.update_one({"id": key_id}, {"$set": {"status": "REVOKED"}})
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Key not found")
+    return {"message": "Key revoked successfully"}
+
+@api_router.get("/admin/stats")
+async def get_stats(admin: dict = Depends(get_admin_user)):
+    total_revenue = 0
+    completed_orders = await db.orders.find({"status": "COMPLETED"}, {"_id": 0}).to_list(10000)
+    for order in completed_orders:
+        total_revenue += order.get("amount", 0)
+    
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_orders = await db.orders.count_documents({"status": "COMPLETED", "created_at": {"$gte": today.isoformat()}})
+    today_revenue = sum([o.get("amount", 0) for o in await db.orders.find({"status": "COMPLETED", "created_at": {"$gte": today.isoformat()}}, {"_id": 0}).to_list(1000)])
+    
+    total_users = await db.users.count_documents({"is_admin": False})
+    active_keys = await db.keys.count_documents({"status": "SOLD"})
+    unused_keys = await db.keys.count_documents({"status": "UNUSED"})
+    
+    return {
+        "total_revenue": total_revenue,
+        "today_revenue": today_revenue,
+        "today_orders": today_orders,
+        "total_users": total_users,
+        "active_keys": active_keys,
+        "unused_keys": unused_keys
+    }
+
+@api_router.get("/admin/orders")
+async def get_all_orders(admin: dict = Depends(get_admin_user)):
+    orders = await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return {"orders": orders}
+
+@api_router.get("/admin/users")
+async def get_all_users(admin: dict = Depends(get_admin_user)):
+    users = await db.users.find({"is_admin": False}, {"_id": 0, "password_hash": 0}).to_list(1000)
+    return {"users": users}
+
+@api_router.patch("/admin/users/{user_id}/ban")
+async def ban_user(user_id: str, admin: dict = Depends(get_admin_user)):
+    result = await db.users.update_one({"id": user_id}, {"$set": {"is_banned": True}})
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"message": "User banned successfully"}
+
 app.include_router(api_router)
 
 app.add_middleware(
@@ -77,7 +527,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
