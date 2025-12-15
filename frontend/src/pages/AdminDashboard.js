@@ -12,12 +12,21 @@ export default function AdminDashboard({ user, setUser }) {
   const [activeTab, setActiveTab] = useState('stats');
   const [uploadData, setUploadData] = useState({ keys: '', plan_type: 'DAY' });
   const [loading, setLoading] = useState(false);
+  
+  // Downloads state
+  const [files, setFiles] = useState([]);
+  const [downloadSettings, setDownloadSettings] = useState({ require_active_key: true });
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   useEffect(() => {
     if (activeTab === 'stats') fetchStats();
     if (activeTab === 'keys') fetchKeys();
     if (activeTab === 'orders') fetchOrders();
     if (activeTab === 'users') fetchUsers();
+    if (activeTab === 'downloads') {
+      fetchFiles();
+      fetchDownloadSettings();
+    }
   }, [activeTab]);
 
   const fetchStats = async () => {
