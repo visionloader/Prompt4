@@ -292,6 +292,13 @@ export default function AdminDashboard({ user, setUser }) {
             >
               Users
             </button>
+            <button
+              onClick={() => setActiveTab('downloads')}
+              className={`px-6 py-3 rounded-lg font-bold transition ${activeTab === 'downloads' ? 'bg-neon-purple text-white' : 'glass text-gray-400 hover:text-white'}`}
+              data-testid="tab-downloads"
+            >
+              Downloads
+            </button>
           </div>
           
           {activeTab === 'stats' && stats && (
