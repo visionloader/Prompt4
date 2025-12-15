@@ -540,6 +540,159 @@ export default function AdminDashboard({ user, setUser }) {
               )}
             </div>
           )}
+          
+          {activeTab === 'downloads' && (
+            <div>
+              {/* Download Settings Toggle */}
+              <div className="glass-heavy p-6 mb-6">
+                <h2 className="text-2xl font-bold mb-4">Download Settings</h2>
+                <div className="flex items-center justify-between p-4 bg-white/5 rounded-lg">
+                  <div>
+                    <h3 className="font-bold mb-1">Require Active Key</h3>
+                    <p className="text-sm text-gray-400">
+                      {downloadSettings.require_active_key 
+                        ? 'Users need an active key to download files' 
+                        : 'Anyone can download files without a key'}
+                    </p>
+                  </div>
+                  <button
+                    onClick={toggleDownloadSettings}
+                    className={`relative inline-flex h-8 w-16 items-center rounded-full transition-colors ${
+                      downloadSettings.require_active_key ? 'bg-neon-purple' : 'bg-gray-600'
+                    }`}
+                    data-testid="toggle-require-key"
+                  >
+                    <span
+                      className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
+                        downloadSettings.require_active_key ? 'translate-x-9' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* File Upload */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+                <div className="glass-heavy p-6">
+                  <h2 className="text-2xl font-bold mb-4 flex items-center gap-2">
+                    <Upload className="w-6 h-6" />
+                    Upload APK
+                  </h2>
+                  <div className="space-y-4">
+                    <label className="block">
+                      <div className={`border-2 border-dashed border-neon-purple/50 rounded-lg p-8 text-center cursor-pointer hover:border-neon-purple transition ${uploadingFile ? 'opacity-50' : ''}`}>
+                        <input
+                          type="file"
+                          accept=".apk"
+                          onChange={(e) => handleFileUpload(e, 'APK')}
+                          disabled={uploadingFile}
+                          className="hidden"
+                          data-testid="upload-apk-input"
+                        />
+                        <Package className="w-12 h-12 mx-auto mb-3 text-neon-purple" />
+                        <p className="font-bold mb-1">Click to upload APK</p>
+                        <p className="text-sm text-gray-400">Android package file (.apk)</p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="glass-heavy p-6">
+                  <h2 className="text-2xl font-bold mb-4 flex items-center gap-2">
+                    <Upload className="w-6 h-6" />
+                    Upload ZIP
+                  </h2>
+                  <div className="space-y-4">
+                    <label className="block">
+                      <div className={`border-2 border-dashed border-neon-cyan/50 rounded-lg p-8 text-center cursor-pointer hover:border-neon-cyan transition ${uploadingFile ? 'opacity-50' : ''}`}>
+                        <input
+                          type="file"
+                          accept=".zip"
+                          onChange={(e) => handleFileUpload(e, 'ZIP')}
+                          disabled={uploadingFile}
+                          className="hidden"
+                          data-testid="upload-zip-input"
+                        />
+                        <Package className="w-12 h-12 mx-auto mb-3 text-neon-cyan" />
+                        <p className="font-bold mb-1">Click to upload ZIP</p>
+                        <p className="text-sm text-gray-400">Root loader archive (.zip)</p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Files List */}
+              <div className="glass-heavy p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-2xl font-bold">Uploaded Files</h2>
+                  <button onClick={fetchFiles} className="btn-secondary flex items-center gap-2" data-testid="refresh-files">
+                    <RefreshCw className="w-4 h-4" />
+                    Refresh
+                  </button>
+                </div>
+
+                {loading ? (
+                  <p className="text-gray-400">Loading...</p>
+                ) : files.length === 0 ? (
+                  <p className="text-gray-400">No files uploaded yet</p>
+                ) : (
+                  <div className="space-y-4">
+                    {['APK', 'ZIP'].map(fileType => {
+                      const typeFiles = files.filter(f => f.file_type === fileType).slice(0, 3);
+                      if (typeFiles.length === 0) return null;
+
+                      return (
+                        <div key={fileType} className="mb-6">
+                          <h3 className="text-xl font-bold mb-3 flex items-center gap-2">
+                            <span className={`px-3 py-1 rounded-full text-xs ${fileType === 'APK' ? 'bg-neon-purple/20 text-neon-purple' : 'bg-neon-cyan/20 text-neon-cyan'}`}>
+                              {fileType}
+                            </span>
+                            Last 3 Versions
+                          </h3>
+                          <div className="space-y-2">
+                            {typeFiles.map((file, index) => (
+                              <div
+                                key={file.id}
+                                className={`flex items-center justify-between p-4 rounded-lg ${index === 0 ? 'bg-white/10 border border-white/20' : 'bg-white/5'}`}
+                                data-testid={`file-${fileType.toLowerCase()}-${index}`}
+                              >
+                                <div className="flex-1">
+                                  <p className="font-bold mono text-sm">{file.file_name}</p>
+                                  <p className="text-xs text-gray-400">
+                                    {new Date(file.upload_date).toLocaleString()} • {(file.file_size / 1024 / 1024).toFixed(2)} MB
+                                    {index === 0 && <span className="ml-2 text-neon-cyan">• Latest</span>}
+                                  </p>
+                                </div>
+                                <div className="flex gap-2">
+                                  <button
+                                    onClick={() => handleDownloadFile(file.id, file.file_name)}
+                                    className="btn-secondary text-sm"
+                                    data-testid={`download-file-${index}`}
+                                  >
+                                    Download
+                                  </button>
+                                  {index !== 0 && (
+                                    <button
+                                      onClick={() => handleDeleteFile(file.id)}
+                                      className="text-red-400 hover:text-red-300 px-3"
+                                      data-testid={`delete-file-${index}`}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
       
