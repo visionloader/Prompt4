@@ -547,6 +547,219 @@ async def ban_user(user_id: str, admin: dict = Depends(get_admin_user)):
         raise HTTPException(status_code=404, detail="User not found")
     return {"message": "User banned successfully"}
 
+# Download Settings Endpoints
+@api_router.get("/admin/settings/downloads")
+async def get_download_settings(admin: dict = Depends(get_admin_user)):
+    settings = await db.download_settings.find_one({"id": "download_settings"}, {"_id": 0})
+    if not settings:
+        # Create default settings if not exists
+        default_settings = DownloadSettings()
+        doc = default_settings.model_dump()
+        doc['updated_at'] = doc['updated_at'].isoformat()
+        await db.download_settings.insert_one(doc)
+        return default_settings
+    return settings
+
+@api_router.patch("/admin/settings/downloads")
+async def update_download_settings(settings_update: DownloadSettingsUpdate, admin: dict = Depends(get_admin_user)):
+    settings = await db.download_settings.find_one({"id": "download_settings"}, {"_id": 0})
+    if not settings:
+        # Create if not exists
+        new_settings = DownloadSettings(
+            require_active_key=settings_update.require_active_key,
+            updated_by=admin["id"]
+        )
+        doc = new_settings.model_dump()
+        doc['updated_at'] = doc['updated_at'].isoformat()
+        await db.download_settings.insert_one(doc)
+    else:
+        await db.download_settings.update_one(
+            {"id": "download_settings"},
+            {"$set": {
+                "require_active_key": settings_update.require_active_key,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_by": admin["id"]
+            }}
+        )
+    return {"message": "Settings updated successfully", "require_active_key": settings_update.require_active_key}
+
+# File Upload Endpoints
+@api_router.post("/admin/files/upload")
+async def upload_file(file: UploadFile = File(...), file_type: str = "APK", admin: dict = Depends(get_admin_user)):
+    if file_type.upper() not in ["APK", "ZIP"]:
+        raise HTTPException(status_code=400, detail="Invalid file type. Must be APK or ZIP")
+    
+    # Validate file extension
+    file_extension = Path(file.filename).suffix.lower()
+    expected_extension = ".apk" if file_type.upper() == "APK" else ".zip"
+    if file_extension != expected_extension:
+        raise HTTPException(status_code=400, detail=f"File must have {expected_extension} extension")
+    
+    # Create upload directory if not exists
+    upload_dir = Path("/app/upload")
+    upload_dir.mkdir(exist_ok=True)
+    
+    # Generate unique filename
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    file_name = f"{file_type.lower()}_{timestamp}{file_extension}"
+    file_path = upload_dir / file_name
+    
+    # Save file
+    try:
+        with file_path.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        file_size = file_path.stat().st_size
+        
+        # Save to database
+        file_upload = FileUpload(
+            file_name=file_name,
+            file_type=file_type.upper(),
+            file_path=str(file_path),
+            file_size=file_size,
+            uploaded_by=admin["id"]
+        )
+        
+        doc = file_upload.model_dump()
+        doc['upload_date'] = doc['upload_date'].isoformat()
+        await db.files.insert_one(doc)
+        
+        return {"message": "File uploaded successfully", "file": file_upload}
+    except Exception as e:
+        if file_path.exists():
+            file_path.unlink()
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+@api_router.get("/admin/files")
+async def get_all_files(file_type: Optional[str] = None, admin: dict = Depends(get_admin_user)):
+    query = {}
+    if file_type:
+        query["file_type"] = file_type.upper()
+    
+    files = await db.files.find(query, {"_id": 0}).sort("upload_date", -1).to_list(1000)
+    return {"files": files}
+
+@api_router.get("/admin/files/download/{file_id}")
+async def admin_download_file(file_id: str, admin: dict = Depends(get_admin_user)):
+    file_doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not file_doc:
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    file_path = Path(file_doc["file_path"])
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    
+    return FileResponse(
+        path=str(file_path),
+        filename=file_doc["file_name"],
+        media_type="application/octet-stream"
+    )
+
+@api_router.delete("/admin/files/{file_id}")
+async def delete_file(file_id: str, admin: dict = Depends(get_admin_user)):
+    file_doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not file_doc:
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    # Delete file from disk
+    file_path = Path(file_doc["file_path"])
+    if file_path.exists():
+        file_path.unlink()
+    
+    # Delete from database
+    await db.files.delete_one({"id": file_id})
+    
+    return {"message": "File deleted successfully"}
+
+# User Download Endpoints
+@api_router.get("/user/downloads/check-access")
+async def check_download_access(user: dict = Depends(get_current_user)):
+    # Get download settings
+    settings = await db.download_settings.find_one({"id": "download_settings"}, {"_id": 0})
+    require_key = settings.get("require_active_key", True) if settings else True
+    
+    if not require_key:
+        return {"has_access": True, "reason": "No key required"}
+    
+    # Check if user has active key
+    purchases = await db.purchases.find({"user_id": user["id"]}, {"_id": 0}).to_list(100)
+    
+    for purchase in purchases:
+        if isinstance(purchase['expiry_date'], str):
+            expiry_date = datetime.fromisoformat(purchase['expiry_date'])
+        else:
+            expiry_date = purchase['expiry_date']
+        
+        now = datetime.now(timezone.utc)
+        if expiry_date.replace(tzinfo=timezone.utc) > now:
+            return {"has_access": True, "reason": "Active key found"}
+    
+    return {"has_access": False, "reason": "No active key"}
+
+@api_router.get("/user/downloads/apk")
+async def download_apk(user: dict = Depends(get_current_user)):
+    # Check access
+    access_check = await check_download_access(user)
+    if not access_check["has_access"]:
+        raise HTTPException(status_code=403, detail="Active key required to download")
+    
+    # Get latest APK file
+    file_doc = await db.files.find_one({"file_type": "APK"}, {"_id": 0}, sort=[("upload_date", -1)])
+    if not file_doc:
+        raise HTTPException(status_code=404, detail="No APK file available")
+    
+    file_path = Path(file_doc["file_path"])
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    
+    # Log download
+    download_log = DownloadLog(
+        user_id=user["id"],
+        file_type="APK",
+        file_id=file_doc["id"]
+    )
+    log_doc = download_log.model_dump()
+    log_doc['download_date'] = log_doc['download_date'].isoformat()
+    await db.download_logs.insert_one(log_doc)
+    
+    return FileResponse(
+        path=str(file_path),
+        filename=file_doc["file_name"],
+        media_type="application/vnd.android.package-archive"
+    )
+
+@api_router.get("/user/downloads/zip")
+async def download_zip(user: dict = Depends(get_current_user)):
+    # Check access
+    access_check = await check_download_access(user)
+    if not access_check["has_access"]:
+        raise HTTPException(status_code=403, detail="Active key required to download")
+    
+    # Get latest ZIP file
+    file_doc = await db.files.find_one({"file_type": "ZIP"}, {"_id": 0}, sort=[("upload_date", -1)])
+    if not file_doc:
+        raise HTTPException(status_code=404, detail="No ZIP file available")
+    
+    file_path = Path(file_doc["file_path"])
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    
+    # Log download
+    download_log = DownloadLog(
+        user_id=user["id"],
+        file_type="ZIP",
+        file_id=file_doc["id"]
+    )
+    log_doc = download_log.model_dump()
+    log_doc['download_date'] = log_doc['download_date'].isoformat()
+    await db.download_logs.insert_one(log_doc)
+    
+    return FileResponse(
+        path=str(file_path),
+        filename=file_doc["file_name"],
+        media_type="application/zip"
+    )
+
 app.include_router(api_router)
 
 app.add_middleware(
