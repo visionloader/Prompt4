@@ -136,6 +136,125 @@ export default function AdminDashboard({ user, setUser }) {
     }
   };
 
+  // Downloads functions
+  const fetchFiles = async () => {
+    setLoading(true);
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/files`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      });
+      const data = await response.json();
+      setFiles(data.files || []);
+    } catch (error) {
+      toast.error('Failed to load files');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchDownloadSettings = async () => {
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/settings/downloads`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      });
+      const data = await response.json();
+      setDownloadSettings(data);
+    } catch (error) {
+      console.error('Failed to load download settings');
+    }
+  };
+
+  const handleFileUpload = async (e, fileType) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('file_type', fileType);
+
+    setUploadingFile(true);
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/files/upload?file_type=${fileType}`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` },
+        body: formData
+      });
+
+      if (response.ok) {
+        toast.success(`${fileType} file uploaded successfully`);
+        fetchFiles();
+        e.target.value = '';
+      } else {
+        const data = await response.json();
+        toast.error(data.detail || 'Upload failed');
+      }
+    } catch (error) {
+      toast.error('Upload failed');
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const handleDeleteFile = async (fileId) => {
+    if (!confirm('Are you sure you want to delete this file?')) return;
+
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/files/${fileId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      });
+
+      if (response.ok) {
+        toast.success('File deleted successfully');
+        fetchFiles();
+      }
+    } catch (error) {
+      toast.error('Delete failed');
+    }
+  };
+
+  const handleDownloadFile = async (fileId, fileName) => {
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/files/download/${fileId}`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      });
+
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+      }
+    } catch (error) {
+      toast.error('Download failed');
+    }
+  };
+
+  const toggleDownloadSettings = async () => {
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/settings/downloads`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ require_active_key: !downloadSettings.require_active_key })
+      });
+
+      if (response.ok) {
+        setDownloadSettings({ ...downloadSettings, require_active_key: !downloadSettings.require_active_key });
+        toast.success('Settings updated');
+      }
+    } catch (error) {
+      toast.error('Update failed');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-obsidian">
       <Navbar user={user} setUser={setUser} />
