@@ -141,6 +141,34 @@ class PurchaseResponse(BaseModel):
     expiry_date: datetime
     status: str
 
+class FileUpload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    file_name: str
+    file_type: str  # APK or ZIP
+    file_path: str
+    file_size: int
+    upload_date: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    uploaded_by: str  # admin user_id
+
+class DownloadLog(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    file_type: str  # APK or ZIP
+    file_id: str
+    download_date: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class DownloadSettings(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: "download_settings")
+    require_active_key: bool = True
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_by: Optional[str] = None
+
+class DownloadSettingsUpdate(BaseModel):
+    require_active_key: bool
+
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
