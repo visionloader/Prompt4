@@ -248,10 +248,226 @@ export default function UserDashboard({ user, setUser }) {
               </div>
             )}
           </div>
+          
+          {/* Downloads Section */}
+          <div className="glass-heavy p-6 mt-8">
+            <h2 className="text-2xl font-bold mb-6" data-testid="downloads-title">Downloads</h2>
+            <DownloadsSection user={user} />
+          </div>
         </div>
       </div>
       
       <Footer />
+    </div>
+  );
+}
+
+// Downloads Section Component
+function DownloadsSection({ user }) {
+  const [hasAccess, setHasAccess] = useState(false);
+  const [accessReason, setAccessReason] = useState('');
+  const [downloading, setDownloading] = useState({ apk: false, zip: false });
+  const [success, setSuccess] = useState({ apk: false, zip: false });
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    checkAccess();
+  }, []);
+
+  const checkAccess = async () => {
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/user/downloads/check-access`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        }
+      });
+      const data = await response.json();
+      setHasAccess(data.has_access);
+      setAccessReason(data.reason);
+    } catch (error) {
+      console.error('Failed to check access');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDownload = async (type) => {
+    const endpoint = type === 'apk' ? 'apk' : 'zip';
+    setDownloading({ ...downloading, [type]: true });
+    
+    try {
+      const response = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/user/downloads/${endpoint}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        }
+      });
+      
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = type === 'apk' ? 'VisionLoader.apk' : 'VisionLoader_Root.zip';
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+        
+        // Show success animation
+        setSuccess({ ...success, [type]: true });
+        setTimeout(() => {
+          setSuccess({ ...success, [type]: false });
+        }, 2000);
+        
+        toast.success(`${type.toUpperCase()} downloaded successfully!`);
+      } else {
+        const data = await response.json();
+        toast.error(data.detail || 'Download failed');
+      }
+    } catch (error) {
+      toast.error('Download failed. Please try again.');
+    } finally {
+      setDownloading({ ...downloading, [type]: false });
+    }
+  };
+
+  if (loading) {
+    return <p className="text-gray-400">Loading downloads...</p>;
+  }
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      {/* Non-Root Loader (APK) */}
+      <div className={`relative group ${!hasAccess ? 'opacity-60' : ''}`} data-testid="download-apk-card">
+        <div className="glass p-6 rounded-lg transition-all duration-300 hover:scale-[1.02]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-full bg-neon-purple/20 flex items-center justify-center">
+                <svg className="w-6 h-6 text-neon-purple" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M17.6 10.5l-5-5c-.3-.3-.7-.5-1.1-.5s-.8.2-1.1.5l-5 5c-.6.6-.6 1.5 0 2.1.6.6 1.5.6 2.1 0l2.5-2.5v7.4c0 .8.7 1.5 1.5 1.5s1.5-.7 1.5-1.5v-7.4l2.5 2.5c.3.3.7.4 1.1.4s.8-.1 1.1-.4c.6-.6.6-1.5 0-2.1z"/>
+                </svg>
+              </div>
+              <div>
+                <h3 className="text-xl font-bold">Non-Root Loader</h3>
+                <p className="text-sm text-gray-400">Standard installation</p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-neon-purple/20 text-neon-purple">
+              APK
+            </span>
+          </div>
+          
+          <button
+            onClick={() => handleDownload('apk')}
+            disabled={!hasAccess || downloading.apk || success.apk}
+            className={`w-full py-3 rounded-lg font-bold transition-all duration-300 flex items-center justify-center gap-2 ${
+              !hasAccess 
+                ? 'bg-gray-700 text-gray-500 cursor-not-allowed' 
+                : downloading.apk 
+                  ? 'bg-neon-purple/50 text-white scale-95' 
+                  : success.apk 
+                    ? 'bg-green-500 text-white' 
+                    : 'bg-neon-purple text-white hover:bg-neon-purple/80 active:scale-96 shadow-lg shadow-neon-purple/50'
+            }`}
+            data-testid="download-apk-button"
+          >
+            {!hasAccess ? (
+              <>
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+                Requires Active Key
+              </>
+            ) : downloading.apk ? (
+              <>
+                <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                Downloading...
+              </>
+            ) : success.apk ? (
+              <>
+                <CheckCircle className="w-5 h-5" />
+                Downloaded!
+              </>
+            ) : (
+              <>
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                Download APK
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Root Loader (ZIP) */}
+      <div className={`relative group ${!hasAccess ? 'opacity-60' : ''}`} data-testid="download-zip-card">
+        <div className="glass p-6 rounded-lg transition-all duration-300 hover:scale-[1.02] neon-border">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-full bg-neon-cyan/20 flex items-center justify-center">
+                <svg className="w-6 h-6 text-neon-cyan" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M9.5 6.5v-3h-3v3h3zM11 5V2H8v3h3zm7 7.5h-3v3h3v-3zM17.5 11H14v3h3.5v-3zm-5 5.5h-3v3h3v-3zM14 16h-3v3h3v-3zm-5 5.5h-3v3h3v-3zM11 21H8v3h3v-3z"/>
+                </svg>
+              </div>
+              <div>
+                <h3 className="text-xl font-bold">Root Loader</h3>
+                <p className="text-sm text-gray-400">Advanced installation</p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full text-xs font-bold bg-neon-cyan/20 text-neon-cyan">
+              ZIP
+            </span>
+          </div>
+          
+          <button
+            onClick={() => handleDownload('zip')}
+            disabled={!hasAccess || downloading.zip || success.zip}
+            className={`w-full py-3 rounded-lg font-bold transition-all duration-300 flex items-center justify-center gap-2 ${
+              !hasAccess 
+                ? 'bg-gray-700 text-gray-500 cursor-not-allowed' 
+                : downloading.zip 
+                  ? 'bg-neon-cyan/50 text-white scale-95' 
+                  : success.zip 
+                    ? 'bg-green-500 text-white' 
+                    : 'bg-neon-cyan text-black hover:bg-neon-cyan/80 active:scale-96 shadow-lg shadow-neon-cyan/50'
+            }`}
+            data-testid="download-zip-button"
+          >
+            {!hasAccess ? (
+              <>
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+                Requires Active Key
+              </>
+            ) : downloading.zip ? (
+              <>
+                <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+                Downloading...
+              </>
+            ) : success.zip ? (
+              <>
+                <CheckCircle className="w-5 h-5" />
+                Downloaded!
+              </>
+            ) : (
+              <>
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                Download ZIP
+              </>
+            )}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
